@@ -26,6 +26,7 @@ import {
   googleProvider,
   handleFirestoreError,
   hashPhoneForLookup,
+  isOfflineFirestoreError,
 } from '@/src/lib/firebase';
 import { authService } from '@/src/services';
 import { readDatabase, writeDatabase } from '@/src/services/database';
@@ -86,6 +87,7 @@ async function ensureRegisteredPhoneMarker(uid: string, rawPhone: string): Promi
       createdAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isOfflineFirestoreError(err)) return;
     try {
       handleFirestoreError(err, OperationType.WRITE, markerPath);
     } catch {
@@ -167,6 +169,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(profile);
         setLoading(false);
       } catch (err) {
+        if (isOfflineFirestoreError(err)) return;
         try {
           handleFirestoreError(err, OperationType.GET, docPath);
         } catch {
@@ -278,6 +281,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               updatedAt: serverTimestamp(),
             });
           } catch (updateErr) {
+            if (isOfflineFirestoreError(updateErr)) throw updateErr;
             handleFirestoreError(updateErr, OperationType.UPDATE, docPath);
           }
 
@@ -302,10 +306,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               updatedAt: serverTimestamp(),
             });
           } catch (createErr) {
+            if (isOfflineFirestoreError(createErr)) throw createErr;
             handleFirestoreError(createErr, OperationType.CREATE, docPath);
           }
         }
       } catch (fsErr) {
+        if (isOfflineFirestoreError(fsErr)) {
+          // Allow authenticated user into the app using local sync when Firestore is temporarily unreachable
+          syncLocalUserRecord(profile);
+          setUser(profile);
+          setError(null);
+          return { ok: true, data: { user: profile, isNewUser: false } };
+        }
         if (fsErr instanceof Error && fsErr.message.startsWith('{"error":')) {
           return {
             ok: false,
@@ -313,7 +325,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             message: 'احراز هویت گوگل انجام شد اما ذخیره‌سازی اطلاعات پروفایل با خطا مواجه شد.',
           };
         }
-        handleFirestoreError(fsErr, OperationType.GET, docPath);
+        try {
+          handleFirestoreError(fsErr, OperationType.GET, docPath);
+        } catch {
+          return {
+            ok: false,
+            code: 'UNKNOWN',
+            message: 'احراز هویت گوگل انجام شد اما ذخیره‌سازی اطلاعات پروفایل با خطا مواجه شد.',
+          };
+        }
       }
 
       await ensureRegisteredPhoneMarker(fbUser.uid, phone);
@@ -368,7 +388,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           try {
             await updateDoc(doc(db, 'users', currentFbUser.uid), safePatch);
           } catch (fsErr) {
-            handleFirestoreError(fsErr, OperationType.UPDATE, docPath);
+            if (isOfflineFirestoreError(fsErr)) return res;
+            try {
+              handleFirestoreError(fsErr, OperationType.UPDATE, docPath);
+            } catch {
+              // Structured error already logged for diagnostics
+            }
           }
         }
       }
